@@ -10,22 +10,14 @@ esphome:
   # Automatically add the mac address to the name
   # so you can use a single firmware for all devices
   name_add_mac_suffix: true
+  # store_yaml (below) needs ESPHome 2026.12 or newer
+  min_version: 2026.12.0
 
   # This will allow for (future) project identification,
   # configuration and updates.
   project:
     name: chill-division.abd-preprov
-    version: "2.0"
-
-  # The doser only announces its firmware version when it powers up, which is
-  # usually before we're listening, so ask for it once everything is running.
-  on_boot:
-    priority: -100
-    then:
-      - delay: 5s
-      - uart.write:
-          id: uart_bus
-          data: "VERSION\n"
+    version: "3.0"
 
 esp32:
   # Using the generic P4 board target
@@ -55,8 +47,17 @@ ota:
 
 # This should point to the public location of this yaml file.
 dashboard_import:
-  package_import_url: github://Chill-Division/abd-preprov/abd-preprov.yaml@v2
+  package_import_url: github://Chill-Division/abd-preprov/abd-preprov.yaml@v3
   import_full_config: true
+
+# Keeps a copy of this config on the device, so it can be recovered if the
+# file is ever lost. "esphome recover-yaml --device" and its address gets it
+# back. Passwords and keys are left out of the copy.
+# allow_unencrypted is here because this shared config has no API key. If you
+# add one (api > encryption > key), you can take this line out, and then only
+# someone with the key can read the copy.
+store_yaml:
+  allow_unencrypted: true
 
 # Network interface for Unit PoE P4
 ethernet:
@@ -86,6 +87,33 @@ uart:
   tx_pin: 53
   rx_pin: 54 
   baud_rate: 115200 
+
+# Reads the doser's replies, asks for its firmware version, and updates the
+# doser's own firmware over Grove. The doser firmware it carries shows up in
+# Home Assistant as an update.
+external_components:
+  - source: github://Chill-Division/abd-preprov@v3
+    components: [auto_batch_doser]
+
+auto_batch_doser:
+  id: doser
+  uart_id: uart_bus
+  # The doser goes back to forward on every pump when it restarts, and an
+  # update restarts it. These are sent to it again once it's back.
+  directions:
+    - motor_1_direction
+    - motor_2_direction
+    - motor_3_direction
+    - motor_4_direction
+    - motor_5_direction
+    - motor_6_direction
+
+update:
+  - platform: auto_batch_doser
+    id: doser_firmware
+    name: "Doser Firmware"
+    # The 6-pump board. Its firmware is bundled with the component.
+    hardware: "2.1"
 
 
 # Speeds are restored after a reboot, so calibration isn't lost
@@ -194,6 +222,14 @@ button:
           data: !lambda |-
             std::string s = "Motor 6 CALIBRATE " + std::to_string((int)id(motor_6_speed).state) + "\n";
             return std::vector<unsigned char>(s.begin(), s.end());
+
+  - platform: template
+    name: "Reflash Doser Firmware"
+    entity_category: config
+    on_press:
+      - update.perform:
+          id: doser_firmware
+          force_update: true
 
 switch:
   - platform: template
@@ -462,44 +498,8 @@ text_sensor:
       }
     update_interval: 60s  # Only update every minute to avoid constant updates
 
-  - platform: template
-    name: "Firmware Version"
-    id: fw_version_sensor
-    update_interval: 1s
-    lambda: |-
-      static std::string buffer;
-      while (id(uart_bus).available()) {
-        uint8_t byte;
-        id(uart_bus).read_byte(&byte);
-        char c = static_cast<char>(byte);
-
-        if (c == '\n' || c == '\r') {
-          if (buffer.rfind("FW:", 0) == 0) {
-            std::string version = buffer.substr(3);
-            buffer.clear();
-            return version;
-          } else if (buffer.rfind("Calibration for Motor", 0) == 0) {
-            id(calibration_status).publish_state(buffer);
-          }
-          buffer.clear();
-        } else {
-          buffer += c;
-        }
-      }
-      return {};
-  - platform: template
-    name: "Calibration Status"
-    id: calibration_status
-
-# Keep asking for the doser's firmware version until it answers. Doser firmware
-# older than 5.1.5 ignores this, and only reports its version when it powers up.
-interval:
-  - interval: 60s
-    then:
-      - if:
-          condition:
-            lambda: 'return !id(fw_version_sensor).has_state();'
-          then:
-            - uart.write:
-                id: uart_bus
-                data: "VERSION\n"
+  - platform: auto_batch_doser
+    firmware_version:
+      name: "Firmware Version"
+    calibration_status:
+      name: "Calibration Status"
